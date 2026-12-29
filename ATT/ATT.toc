@@ -1,4 +1,5 @@
-## Interface: 30300
+## Interface: 50400
+## Author: Sirus
 ## Author - by Izy inspired by the old Party Ability Bars (PAB)
 ## Contact/support at twitch.tv/imedia
 ## Title: Arena Team Tracker

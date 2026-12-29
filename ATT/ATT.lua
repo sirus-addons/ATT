@@ -18,7 +18,6 @@ local IsInInstance = IsInInstance
 local IsInGroup = IsInGroup	
 local IsInRaid = IsInRaid	
 local UnitLevel = UnitLevel
-local GetNumSubgroupMembers = function() return 5 end
 local CooldownFrame_Set = CooldownFrame_SetTimer
 local ChatPrefix  = "ATT-CheckC" 
 local ATTversion = 7.52
@@ -62,7 +61,7 @@ local function convertspellids(t)
 		for spec, spells in pairs(table) do
 			spec = tostring(spec)
 			temp[class][spec] = {}
-			for k, spell in pairs(spells) do
+			for k, spell in ipairs(spells) do
 				local spellInfo = GetSpellInfo(spell[1])
 				if spellInfo then temp[class][spec][#temp[class][spec]+1] = { ability = spellInfo, cooldown = spell[2], id = spell[1], maxcharges = spell[3], talent = spell.talent } end
 			end
@@ -72,6 +71,15 @@ local function convertspellids(t)
 end
 
 local ATTdefaultAbilities = convertspellids(ATTdefault.defaultAbilities)
+local defaultCharges = {}
+for class, groups in pairs(ATTdefaultAbilities) do
+	defaultCharges[class] = {}
+	for _, entries in pairs(groups) do
+		for _, entry in ipairs(entries) do
+			if entry.maxcharges then defaultCharges[class][entry.id] = entry.maxcharges end
+		end
+	end
+end
 
 local groupedCooldowns = {
 	["DRUID"] = {
@@ -192,26 +200,29 @@ local inspectData = {
 }
 
 function ATT:UpdateSpec(anchor, inspect)
-	local specSpells = dbSpecAbilities[anchor.class]
-
-	if specSpells then
-		anchor.spec = {}
-		-- V: foundATalent is useful to circumvent a bug where we inspect
-		--    someone before their talents loaded
-		local foundATalent = false
-		for ability, spell in pairs(specSpells) do
-			local rank = select(5,
-				GetTalentInfo(spell.talentGroup, spell.index, inspect, false, GetActiveTalentGroup(inspect))
-			)
-			local hasTalent = rank ~= nil and rank > 0
-			foundATalent = foundATalent or hasTalent
-			anchor.spec[ability] = hasTalent
+	local group = GetActiveTalentGroup(inspect)
+	local spells = dbSpecAbilities[anchor.class] or {}
+	local talents, tab, most, hasData = {}, nil, 0, false
+	for tree = 1, GetNumTalentTabs(inspect, false) or 0 do
+		local _, _, points = GetTalentTabInfo(tree, inspect, false, group)
+		if points and points > most then
+			tab, most = tree, points
 		end
-		-- V: we found no talent, that's weird. Let's remove anchor.spec so we inspect them again
-		if not foundATalent then
-			anchor.spec = nil
+		for index = 1, GetNumTalents(tree, inspect, false) or 0 do
+			local name, _, _, _, rank = GetTalentInfo(tree, index, inspect, false, group)
+			if name and rank ~= nil then
+				hasData = true
+				if spells[name] then talents[name] = rank > 0 end
+			end
 		end
 	end
+	if inspect and not hasData then
+		anchor.spec, anchor.specTab = nil, nil
+		return
+	end
+	anchor.inspectAttempts = nil
+	anchor.spec = talents
+	anchor.specTab = tab
 end
 
 function ATT:QuerySpecInfo(elapsed)
@@ -256,20 +267,21 @@ function ATT:QuerySpecInfo(elapsed)
 			end
 
 			ATT:UpdateSpec(anchor, true)
-
+			inspectData.current, inspectData.lastQuery = nil, nil
 			ATT:UpdateAnchors()
 			ClearInspectPlayer()
-			inspectData.current = nil
 		end)
-		inspectData.frame:RegisterEvent("INSPECT_TALENT_READY")
+		inspectData.frame:RegisterEvent("INSPECT_READY")
 	end
 
-	local numParty = GetNumPartyMembers()
+	local numParty = math.min(GetNumSubgroupMembers(), 4)
 	for n=1, numParty do
 		local i = (inspectData.last + n - 1) % numParty + 1
 		local anchor = anchors[i]
 		if not anchor then return end
-		if not anchor.spec and (CanInspect("party"..i) and UnitIsConnected("party"..i)) then
+		if anchor.class and not anchor.spec and (anchor.inspectAttempts or 0) < 3
+			and CanInspect("party"..i) and UnitIsConnected("party"..i) then
+			anchor.inspectAttempts = (anchor.inspectAttempts or 0) + 1
 			inspectData.current = i
 			inspectData.last = i
 			inspectData.lastQuery = 0
@@ -283,54 +295,49 @@ function ATT:SavePositions()
 	for k,anchor in ipairs(anchors) do
 		local scale = anchor:GetEffectiveScale()
 		local worldscale = UIParent:GetEffectiveScale()
-		local x = anchor:GetLeft() * scale
-		local y = (anchor:GetTop() * scale) - (UIParent:GetTop() * worldscale)
-		if not db.positions[k] then
-			db.positions[k] = {}
-		end	
-		db.positions[k].x = x
-		db.positions[k].y = y
+		local left, top = anchor:GetLeft(), anchor:GetTop()
+		if left and top then
+			db.positions[k] = db.positions[k] or {}
+			db.positions[k].x = left * scale
+			db.positions[k].y = top * scale - UIParent:GetTop() * worldscale
+		end
 	end
 end
 
 function ATT:RaidInfo()	
-    for i=1,41 do 	
-    local n,_,raidinfo=GetRaidRosterInfo(i) 	
-     if n == UnitName("player") then return raidinfo end 	
+	for i = 1, GetNumGroupMembers() do
+		if UnitIsUnit("raid"..i, "player") then return select(3, GetRaidRosterInfo(i)) end
    end	
 end	
 
 function ATT:FindCompactRaidFrameByUnit(unit)	
 	if not unit or not UnitGUID(unit) then return end	
-	local hiddenFrame
-	for i=1, 41 do	
-		local frame = _G["PartyMemberFrame"..i]
-		if _G["ElvUF_PartyGroup1UnitButton"..i] then frame = _G["ElvUF_PartyGroup1UnitButton"..i]	
-			elseif _G["TukuiPartyUnitButton"..i] then frame = _G["TukuiPartyUnitButton"..i]	
-			elseif _G["SUFHeaderpartyUnitButton"..i] then frame = _G["SUFHeaderpartyUnitButton"..i]	
-			elseif _G["Grid2LayoutHeader1UnitButton"..i] then frame = _G["Grid2LayoutHeader1UnitButton"..i]
-			elseif _G["CompactPartyFrameMember"..i] and _G["CompactPartyFrameMember"..i]:IsShown() then frame = _G["CompactPartyFrameMember"..i]
-			elseif _G["CompactRaidFrame"..i] then frame = _G["CompactRaidFrame"..i]
-		end
-
-		if frame and frame.unit and UnitGUID(frame.unit) == UnitGUID(unit) then	
-			if frame:IsShown() then return frame end
-			hiddenFrame = hiddenFrame or frame
-		end	
-	end	
-	for group=1, 8 do
-		for member=1, 5 do
-			local frame = _G["CompactRaidGroup"..group.."Member"..member]
-			if frame and frame.unit and frame:IsShown() and UnitGUID(frame.unit) == UnitGUID(unit) then
-				return frame
-			end
+	local unitGUID = UnitGUID(unit)
+	local function matches(frame)
+		return frame and frame.unit and frame:IsVisible() and UnitGUID(frame.unit) == unitGUID
+	end
+	for _, prefix in ipairs({"ElvUF_PartyGroup1UnitButton", "TukuiPartyUnitButton", "SUFHeaderpartyUnitButton",
+			"Grid2LayoutHeader1UnitButton", "CompactPartyFrameMember", "CompactRaidFrame", "PartyMemberFrame"}) do
+		for i = 1, 40 do
+			local frame = _G[prefix..i]
+			if matches(frame) then return frame end
 		end
 	end
-	return hiddenFrame
+	for group = 1, 8 do
+		for member = 1, 5 do
+			local frame = _G["CompactRaidGroup"..group.."Member"..member]
+			if matches(frame) then return frame end
+		end
+	end
 end
 
 function ATT:LoadPositions()	
-	db.positions = db.positions or {}	
+	if InCombatLockdown() then
+		self.pendingLayout = true
+		return
+	end
+	self.pendingLayout = nil
+	db.positions = db.positions or {}
 	for k,anchor in ipairs(anchors) do	
 		anchors[k]:ClearAllPoints()	
 		local raidFrame	
@@ -342,7 +349,7 @@ function ATT:LoadPositions()
 			 anchors[k]:SetPoint(db.growLeft and "BOTTOMLEFT" or "BOTTOMRIGHT", raidFrame, db.growLeft and "TOPLEFT" or "TOPRIGHT", db.offsetX, db.offsetY)	
 		    end	
 		else	
-			if db.positions[k] then	
+			if db.positions[k] and db.positions[k].x and db.positions[k].y then
 				local x = db.positions[k].x	
 				local y = db.positions[k].y	
 				local scale = anchors[k]:GetEffectiveScale()	
@@ -356,7 +363,7 @@ end
 
 function ATT:CreateAnchors()
     local backdrop = {bgFile="Interface\\Tooltips\\UI-Tooltip-Background", edgeFile="", tile=false,}
-	for i=1,41 do --here
+	for i = 1, 5 do
 		local anchor = CreateFrame("Frame","ATTAnchor"..i ,ATTAnchor)
 		anchor:SetBackdrop(backdrop)
 		anchor:SetHeight(15)
@@ -384,56 +391,54 @@ local function CreateIcon(anchor)
 	icon:SetSize(40,40) 	
 	local cd = CreateFrame("Cooldown",icon:GetName().."Cooldown",icon,"CooldownFrameTemplate")
 	icon.cd = cd	
-	icon.Start = function(sentCD , nextcharge)	
-		icon.cooldown = tonumber(sentCD)
-		if icon.maxcharges and nextcharge then	
-			local charges = tonumber(icon.chargesText:GetText():match("^[0-9]+$"))	
-			if charges == 2 or nextcharge == icon.maxcharges then	
-				CooldownFrame_Set(cd,GetTime(),icon.cooldown, 1, 1, 1)
-				icon.starttime = GetTime()	
-				charges = charges - 1	
-				icon.chargesText:SetText(charges)	
-            elseif charges == 1 and nextcharge == 5 then	
-			    CooldownFrame_Set(cd,GetTime(),icon.cooldown, 1)
-				icon.starttime = GetTime()	
-				icon.chargesText:SetText(charges)	
-			elseif charges == 1 and nextcharge == 1 and icon.starttime < GetTime() then	
-				CooldownFrame_Set(cd, icon.starttime, icon.cooldown, 1)
-				charges = charges - 1	
-				icon.chargesText:SetText(charges)	
-			end	
-		elseif icon.cooldown then
-			CooldownFrame_Set(cd,GetTime(),icon.cooldown, 1)	
-			icon.starttime = GetTime()
-			icon.active = true; 
-		end	
-		
-		icon:Show()	
-		icon.active = true; 	
-        activeGUIDS[icon.GUID] = activeGUIDS[icon.GUID] or {}	
-		activeGUIDS[icon.GUID][icon.ability] = activeGUIDS[icon.GUID][icon.ability] or {}	
-		activeGUIDS[icon.GUID][icon.ability].starttime = icon.starttime	
-		activeGUIDS[icon.GUID][icon.ability].cooldown =  icon.cooldown	
-	end	
-	icon.Stop = function()	
-		CooldownFrame_Set(cd,0,0,0);	
-		icon.starttime = 0
-		activeGUIDS[icon.GUID] = activeGUIDS[icon.GUID] or {}	
-		if activeGUIDS[icon.GUID][icon.ability] then
-			activeGUIDS[icon.GUID][icon.ability] = {}	
-			activeGUIDS[icon.GUID][icon.ability].starttime = 0
-			activeGUIDS[icon.GUID][icon.ability].cooldown =  0
+	cd:SetAllPoints(icon)
+	icon.Stop = function()
+		CooldownFrame_Set(cd, 0, 0, 0)
+		icon.starttime, icon.active, icon.charges = 0, nil, icon.maxcharges
+		icon.chargesText:SetText(icon.maxcharges or "")
+		if icon.GUID and icon.ability and activeGUIDS[icon.GUID] then
+			activeGUIDS[icon.GUID][icon.ability] = nil
 		end
-	end	
-		
-	icon.SetTimer = function(starttime,cooldown)
-		if starttime and cooldown then
-			CooldownFrame_Set(cd,starttime,cooldown,1)	
-			icon.active = true	
-			icon.starttime = starttime	
-			icon.cooldown = cooldown	
+	end
+
+	icon.SetTimer = function(start, duration, charges)
+		if not start or not duration or duration <= 0 then return icon.Stop() end
+		local unitGUID = icon.GUID
+		local state = activeGUIDS[unitGUID] or {}
+		local maximum = icon.maxcharges
+		if maximum then
+			charges = charges or (state[icon.ability] and state[icon.ability].charges) or maximum - 1
+			local regained = math.floor(math.max(0, GetTime() - start) / duration)
+			charges = charges + regained
+			if charges >= maximum then return icon.Stop() end
+			start = start + regained * duration
+		elseif start + duration <= GetTime() then
+			return icon.Stop()
 		end
-	end	
+		icon.starttime, icon.cooldown = start, duration
+		icon.charges, icon.active = charges, true
+		icon.chargesText:SetText(charges or "")
+		state[icon.ability] = {starttime = start, cooldown = duration, charges = charges}
+		activeGUIDS[unitGUID] = state
+		CooldownFrame_Set(cd, start, duration, 1, charges, maximum)
+	end
+
+	icon.Start = function(sentCD)
+		local duration = tonumber(sentCD)
+		if not duration or duration <= 0 then return end
+		local start = GetTime()
+		local charges
+		if icon.maxcharges then
+			if icon.active then
+				icon.SetTimer(icon.starttime, icon.cooldown, icon.charges)
+			end
+			if icon.active then start = icon.starttime end
+			charges = math.max(0, (icon.charges or icon.maxcharges) - 1)
+		end
+		icon.SetTimer(start, duration, charges)
+		icon:Show()
+	end
+
 	local texture = icon:CreateTexture(nil,"ARTWORK")	
 	texture:SetAllPoints(true)	
 	icon.texture = texture	
@@ -445,7 +450,7 @@ local function CreateIcon(anchor)
 	icon.chargesText:SetText("")	
 	icon.chargesText:SetPoint("BOTTOMRIGHT", icon, "BOTTOMRIGHT")	
 	-- tooltip:	
-	icon:EnableMouse()	
+	icon:EnableMouse(db.showTooltip and true or false)
 	icon:SetScript('OnEnter', function()	
 		if db.showTooltip and icon.abilityID then	
 			ATTTooltip:ClearLines()	
@@ -470,18 +475,7 @@ function ATT:AddIcon(icons,anchor)
 	icons[#icons+1] = newicon
 	
 	newicon.isNeedStart = function(sentCD)
-		local cooldown = tonumber(sentCD);
-		local activeCooldown = newicon.cooldown
-		local endTimeCooldown = newicon.starttime + activeCooldown
-		local diff = endTimeCooldown - GetTime()
-		
-		if diff < cooldown then
-			return true
-		end
-		
-		if diff > cooldown then
-			return false
-		end
+		return not newicon.active or newicon.starttime + newicon.cooldown - GetTime() < sentCD
 	end
 	
 	return newicon
@@ -497,50 +491,30 @@ function ATT:ApplyIconTextureBorder(icon)
 end
 
 -- hides anchors currently not in use due to too few party members	
-function ATT:ToggleAnchorDisplay()	
-	-- Player (Test):	
-	if db.showSelf and anchors[5] then anchors[5]:Show() end	
-	-- Party members:	
-	for i=1,GetNumSubgroupMembers() do 	
-		anchors[i]:Show()
-	end
-	
-	for k=1,GetNumSubgroupMembers() do
-		local frame = _G["PartyMemberFrame"..k]
-		if k <= 4 and not GetPartyMember(k) then
-			local anchor = anchors[k]	
-			local icons = anchor.icons
-			for j=1,#icons do	
-				icons[j].ability = nil	
-				icons[j].seen = nil	
-				icons[j].active = nil	
-				icons[j].inUse = nil	
-				icons[j].showing = nil	
+function ATT:ToggleAnchorDisplay()
+	for k, anchor in ipairs(anchors) do
+		local present = k == 5 and db.showSelf or (k < 5 and UnitExists("party"..k))
+		if present and anchor.GUID then
+			anchor:Show()
+		else
+			anchor:Hide()
+			if anchor.GUID then
+				anchor.GUID, anchor.class, anchor.spec, anchor.specTab, anchor.zodiac = nil, nil, nil, nil, nil
+				wipe(anchor.spells)
+				for _, icon in ipairs(anchor.icons) do
+					icon.active, icon.seen, icon.showing, icon.ability = nil, nil, nil, nil
+				end
+				anchor:HideIcons()
 			end
-			anchors[k].spells = {}	
-			anchors[k]:Hide()	
-			anchors[k]:HideIcons()	
 		end
-	end	
-	if not db.showSelf and anchors[5] then
-		local icons = anchors[5].icons	
-		for j=1,#icons do	
-			icons[j].ability = nil	
-			icons[j].seen = nil	
-			icons[j].active = nil	
-			icons[j].inUse = nil	
-			icons[j].showing = nil	
-		end 
-		anchors[5].spells = {}
-		anchors[5]:Hide()	
-		anchors[5]:HideIcons()	
-	end	
+	end
 end
 
 function ATT.detectConstellation(unit)
 	for key = 1, 40 do
 		local _, _, icon, _, _, duration, expirationTime, _, _, _, spellID = UnitAura(unit, key, "HARMFUL")
-		if spellID ~= nil and constellations[spellID] then
+        if not spellID then break end
+        if constellations[spellID] then
 			return constellations[spellID], spellID
 		end
 	end
@@ -549,95 +523,60 @@ function ATT.detectConstellation(unit)
 end
 
 function ATT:UpdateAnchor(unit, i, PvPTrinket, TraceID, tcooldown)
-    if not self:IsShown() then return end	
     local _,class = UnitClass(unit)	
     local guid = UnitGUID(unit)	
     if not class or not guid then return end	
     local anchor = anchors[i]	
-    if anchor.GUID ~= guid then anchor.spec = nil end
+	if anchor.GUID ~= guid then
+		anchor.spec, anchor.specTab, anchor.lastCast, anchor.inspectAttempts = nil, nil, nil, nil
+		for _, icon in ipairs(anchor.icons) do icon.seen = nil end
+	end
     anchor.GUID = guid	
     anchor.class = class
-    if unit == "player" then self:UpdateSpec(anchor, false) end
+	if unit == "player" and not anchor.spec then self:UpdateSpec(anchor, false) end
     local icons = anchor.icons	
     local numIcons = 1	
-    local _, instanceType = IsInInstance()
-		-- PvP Trinket:
-		if db.showTrinket  then 
-			local ability, id, cooldown = PvPTrinket.ability, PvPTrinket.id, PvPTrinket.cooldown
-			local icon = icons[numIcons] or self:AddIcon(icons,anchor)
-			icon.texture:SetTexture(TraceID)  
-			icon.GUID = anchor.GUID
-			icon.ability = ability
-			icon.abilityID = id
-			icon.cooldown = cooldown
-			icon.inUse = true
-            icon.spec = nil
-			ATT:ApplyIconTextureBorder(icon)
-			
-		    activeGUIDS[icon.GUID] = activeGUIDS[icon.GUID] or {}
-			if activeGUIDS[icon.GUID][icon.ability] then
-				icon.SetTimer(activeGUIDS[icon.GUID][ability].starttime,activeGUIDS[icon.GUID][ability].cooldown)
-			else
-				icon.Stop()
-			end
-			numIcons = numIcons + 1 
-		end	 
-
-		-- constellations
-		local sign, zodiac
-		if db.showRacial then
-			sign, zodiac = ATT.detectConstellation(unit)
+	local function add(entry, texture)
+		if not entry or not entry.ability then return end
+		local icon = self:UpdateAnchorIcon(anchor, numIcons, entry)
+		if texture then icon.texture:SetTexture(texture) end
+		local saved = activeGUIDS[guid] and activeGUIDS[guid][entry.ability]
+		if saved then
+			icon.SetTimer(saved.starttime, saved.cooldown, saved.charges)
+		else
+			icon.Stop()
 		end
-		anchor.zodiac = zodiac
+		numIcons = numIcons + 1
+	end
 
-		if sign then
+	if db.showTrinket then add(PvPTrinket, TraceID) end
+	local sign, zodiac
+	if db.showRacial then sign, zodiac = ATT.detectConstellation(unit) end
+	anchor.zodiac = zodiac
+	if sign then
+		add({ability = GetSpellInfo(sign.id), id = sign.id, cooldown = sign.cd}, sign.icon)
+	end
 
-			local id, _icon, cooldown = sign.id, sign.icon, sign.cd
-			local ability = GetSpellInfo(id)
-
-			local icon = icons[numIcons] or self:AddIcon(icons,anchor)
-			local texture = self:FindAbilityIcon(ability, id)
-			if texture then
-				icon.texture:SetTexture(texture)
-			end
-			icon.GUID = anchor.GUID
-			icon.ability = ability
-			icon.abilityID = id
-			icon.cooldown = cooldown
-			icon.maxcharges = maxcharges
-			icon.chargesText:SetText(maxcharges or "")
-			icon.inUse = true
-			icon.spec = talent
-			icon.spellStatus = spellStatus
-			ATT:ApplyIconTextureBorder(icon)
-
-			activeGUIDS[icon.GUID] = activeGUIDS[icon.GUID] or {}
-			if activeGUIDS[icon.GUID][icon.ability]  then
-				icon.SetTimer(activeGUIDS[icon.GUID][ability].starttime,activeGUIDS[icon.GUID][ability].cooldown)
-			else
-				icon.Stop()
-			end
-			numIcons = numIcons + 1
-		end
-		
-		anchor.spells = {}
-		local specSpells = dbSpecAbilities[anchor.class]
-		for specID, abilitiesTable in pairs(db.abilities[class]) do
-			for abilityIndex, abilityTable in pairs(abilitiesTable) do
-				if abilityTable.spellStatus ~= "DISABLED" and (not specSpells[abilityTable.ability] or anchor.spec and anchor.spec[abilityTable.ability]) then
-					table.insert(anchor.spells, abilityTable)
-					local icon = self:UpdateAnchorIcon(anchor, numIcons, abilityTable)
-					activeGUIDS[icon.GUID] = activeGUIDS[icon.GUID] or {}
-					if activeGUIDS[icon.GUID][icon.ability] then
-						icon.SetTimer(activeGUIDS[icon.GUID][icon.ability].starttime,activeGUIDS[icon.GUID][icon.ability].cooldown)
-					else
-						icon.Stop()
-					end
-					numIcons = numIcons + 1
-				end
+	wipe(anchor.spells)
+	local specSpells = dbSpecAbilities[class] or {}
+	local bySpec = db.abilities[class] or {}
+	local function append(abilities, tab)
+		for _, entry in ipairs(abilities or {}) do
+			local name = entry.ability
+			local available = not tab or not anchor.specTab or tab == anchor.specTab
+			if specSpells[name] then available = anchor.spec and anchor.spec[name] end
+			if name and entry.spellStatus ~= "DISABLED" and available then
+				table.insert(anchor.spells, entry)
+				add(entry)
 			end
 		end
-
+	end
+	append(bySpec.ALL)
+	for specID, abilities in pairs(bySpec) do
+		if specID ~= "ALL" then
+			append(abilities, dbSpecs[class] and dbSpecs[class][specID])
+		end
+	end
 		-- clean leftover icons
 		for j=numIcons,#icons do
 			icons[j].seen = nil
@@ -652,10 +591,9 @@ function ATT:UpdateAnchorIcon(anchor, numIcons, abilityTable)
 	local icons = anchor.icons
 	local ability, id, cooldown, maxcharges, talent, spellStatus = abilityTable.ability, abilityTable.id, abilityTable.cooldown, abilityTable.maxcharges, abilityTable.talent, abilityTable.spellStatus
 	local icon = icons[numIcons] or self:AddIcon(icons,anchor)
-	local texture = self:FindAbilityIcon(ability, id)
-	if texture then
-		icon.texture:SetTexture(texture)
-	end
+	if icon.abilityID ~= id or icon.GUID ~= anchor.GUID then icon.seen = nil end
+	icon.texture:SetTexture(self:FindAbilityIcon(ability, id))
+	icon:EnableMouse(db.showTooltip and true or false)
 	icon.GUID = anchor.GUID
 	icon.ability = ability
 	icon.abilityID = id
@@ -680,10 +618,10 @@ function ATT:ToggleIconDisplay(i)
 	local lastActiveIndex = 0;
 		
 	-- hiding all icons before anchoring and deciding whether to show them	
-	for k, icon in pairs(icons) do	
+	for k, icon in ipairs(icons) do
 		if icon and icon.ability and icon.inUse then	
 			if icon.spec then	
-				icon.showing = (not db.hidden and icon.seen) or (db.hidden and activeGUIDS[icon.GUID][icon.ability] and icon.active)	
+				icon.showing = (not db.hidden and icon.seen) or (db.hidden and activeGUIDS[icon.GUID] and activeGUIDS[icon.GUID][icon.ability] and icon.active)
 			else	
 				icon.showing = (activeGUIDS[icon.GUID] and activeGUIDS[icon.GUID][icon.ability] and icon.active) or (not db.hidden)	
 			end	
@@ -691,7 +629,7 @@ function ATT:ToggleIconDisplay(i)
 		icon:ClearAllPoints()	
 		icon:Hide()	
 	end	
-	for k, icon in pairs(icons) do	
+	for k, icon in ipairs(icons) do
 		if icon and icon.ability and icon.showing then	
          if db.tworows then	
             if count == 1 then 	
@@ -713,14 +651,13 @@ function ATT:ToggleIconDisplay(i)
 			icon:Show()	
 		end	
 	end	
-	  self:ToggleAnchorDisplay() 	
 end
 
 -- Checking PVP trinket
 
 function ATT:TrinketCheck(unit, i)
 	local       raceID = UnitFactionGroup(unit)
-	local pvpid = "42292"
+    local pvpid = 42292
 	local TraceID
 	if raceID == "Alliance" then TraceID = GetItemIcon(18854) else TraceID = GetItemIcon(18849) end
 	local PvPTrinketName = GetSpellInfo(pvpid)
@@ -734,13 +671,10 @@ function ATT:UpdateAnchors()
 	-- Player (Test):
 	 if db.showSelf and anchors[5] then self:TrinketCheck("player",5) end
 	-- Party members:
-	for i=1, GetNumSubgroupMembers() do
-		local _,class = UnitClass("party"..i)
-		if not class then break end
-		if not anchors[i] then break end
+	for i = 1, 4 do
 		local unit = "party"..i
-		self:TrinketCheck(unit, i) 
-    end
+		if UnitExists(unit) then self:TrinketCheck(unit, i) end
+	end
     self:LoadPositions()
 	self:ToggleAnchorDisplay()
 	self:ApplyAnchorSettings() 
@@ -748,11 +682,9 @@ end
 
 function ATT:UpdateIcons()	
 	-- Player (Test):	
-	if db.showSelf and anchors[5] then self:ToggleIconDisplay(5) end	
-	-- Party members:	
-	for i=1, GetNumSubgroupMembers() do	
-		self:ToggleIconDisplay(i)	
-	end	
+	for i = 1, 5 do
+		if anchors[i].GUID then self:ToggleIconDisplay(i) end
+	end
 end	
 
 function ATT:ApplyAnchorSettings()	
@@ -776,20 +708,20 @@ function ATT:ApplyAnchorSettings()
 end	
 
 
-function ATT:PARTY_MEMBERS_CHANGED()
+function ATT:GROUP_ROSTER_UPDATE()
 	inspectData.current = nil
 	inspectData.lastQuery = nil
 	inspectData.throttle = 0
-	self:LoadPositions()
 	self:RequestSync()
 	self:UpdateAnchors()
 end
 
 function ATT:PLAYER_ENTERING_WORLD()
 	local inInstance, instanceType = IsInInstance()
-    if instanceType == "arena" then self:StopAllIcons() end 
-	for _, anchor in ipairs(anchors) do anchor.spec = nil end
-	self:LoadPositions()
+	if instanceType == "arena" then self:StopAllIcons() end
+	for _, anchor in ipairs(anchors) do
+		anchor.spec, anchor.specTab, anchor.lastCast, anchor.inspectAttempts = nil, nil, nil, nil
+	end
 	self:RequestSync()
 	self:UpdateAnchors()
 end
@@ -811,6 +743,7 @@ function ATT:FindAbilityByID(abilities, id)
 end
 
 function ATT:GetUnitByGUID(guid)
+	if not guid then return end
 	for k,v in pairs(validUnits) do
 		if UnitGUID(k) == guid then
 			return k
@@ -826,85 +759,85 @@ function ATT:ValidUnit(unit)
 	end
 end
    
-function ATT:StartCooldown(spellId, unit, cooldown, SentID)
-	if not unit then return end
-	local index = match(unit, "party[pet]*([1-4])")
-	if unit == "player" or unit == "pet" then
-		if(not db.showSelf ) then return end
-		unit = "player"
-		index = 5
-	elseif index then
-		unit = "party"..index end
-	local anchor = anchors[tonumber(index)]
-	if not anchor or not index then return end
+function ATT:StartCooldown(spellId, unit, cooldown, source, spellName)
+	if not unit or not self:IsShown() then return end
+	local index = (unit == "player" or unit == "pet") and 5 or tonumber(match(unit, "^party[pet]*([1-4])$"))
+	local anchor = anchors[index]
+	if not anchor or not anchor.GUID or (index == 5 and not db.showSelf) then return end
+	local owner = index == 5 and "player" or "party"..index
+	if UnitGUID(owner) ~= anchor.GUID then return end
 
-	local _,class = UnitClass(unit)
-	
-	local cAbility = self:FindAbilityByID(anchor.spells, spellId) or self:FindAbilityByID(dbRacial, spellId) or self:FindAbilityByID(dbTrinket, spellId)
-	local spellName = select(1,GetSpellInfo(spellId))
-	
-	self:TrackCooldown(anchor, spellName, cAbility and cAbility.cooldown or nil) 
+	spellId = tonumber(spellId)
+	local name = spellId and GetSpellInfo(spellId) or spellName
+	local entry = self:FindAbilityByID(anchor.spells, spellId) or self:FindAbilityByName(anchor.spells, name)
+	if entry then
+		name = entry.ability
+		cooldown = cooldown or entry.cooldown
+	elseif name then
+		for _, icon in ipairs(anchor.icons) do
+			if icon.inUse and (icon.abilityID == spellId or icon.ability == name) then
+				name = icon.ability
+				local other = self:FindAbilityByID(dbRacial, icon.abilityID) or self:FindAbilityByID(dbTrinket, icon.abilityID)
+				cooldown = cooldown or other and other.cooldown
+				break
+			end
+		end
+	end
+	if not name or not (cooldown or cooldownResetters[name] or groupedCooldowns[anchor.class] and groupedCooldowns[anchor.class][name]) then return end
+	if source then
+		anchor.lastCast = anchor.lastCast or {}
+		local prev = anchor.lastCast[name]
+		if prev and prev.unit == unit and prev.source ~= source and GetTime() - prev.time < 0.35 then
+			anchor.lastCast[name] = nil
+			return
+		end
+		anchor.lastCast[name] = {source = source, unit = unit, time = GetTime()}
+	end
+	self:TrackCooldown(anchor, name, cooldown)
 end
 
 function ATT:TrackCooldown(anchor, ability, cooldown)
-	for k,icon in ipairs(anchor.icons) do
-		if cooldown then 
-			-- Direct cooldown
-			if icon.ability == ability then 
-                icon.seen = true
-                icon.Start(cooldown)
-                icon.flashAnim:Play()
-                icon.newitemglowAnim:Play()
-				
-				-- Overall Cooldown
-				if overallCooldowns[anchor.zodiac] and overallCooldowns[anchor.zodiac][ability] then
-					for k,overallCooldown in pairs(overallCooldowns[anchor.zodiac]) do
-						if k ~= icon.ability then
-							for index,overallIcon in ipairs(anchor.icons) do
-								if overallIcon.ability == k and overallIcon.isNeedStart(overallCooldown) then
-									overallIcon.Start(overallCooldown)
-									break
-								end
-							end
-							break
-						end
-					end
+	local groups = groupedCooldowns[anchor.class]
+	local shared = overallCooldowns[anchor.zodiac]
+	local reset = cooldownResetters[ability]
+	for _, icon in ipairs(anchor.icons) do
+		if icon.inUse then
+			if icon.ability == ability and cooldown then
+				icon.seen = true
+				icon.Start(cooldown)
+				if db.glow then
+					icon.flashAnim:Play()
+					icon.newitemglowAnim:Play()
 				end
-				
-			end		
-		end
-		-- Grouped Cooldowns
-		if groupedCooldowns[anchor.class] and groupedCooldowns[anchor.class][ability] then
-			for k in pairs(groupedCooldowns[anchor.class]) do
-				if k == icon.ability and icon.shouldShow then icon.Start(cooldown); break end
+			elseif shared and shared[ability] and shared[icon.ability] and icon.isNeedStart(shared[icon.ability]) then
+				icon.Start(shared[icon.ability])
+			elseif cooldown and groups and groups[ability] and groups[icon.ability] == groups[ability] and icon.isNeedStart(cooldown) then
+				icon.Start(cooldown)
 			end
-		end
-		-- Cooldown resetters
-		if cooldownResetters[ability] then
-			if type(cooldownResetters[ability]) == "table" then
-				if cooldownResetters[ability][icon.ability] then icon.Stop() end
-			else
+			if reset and (type(reset) ~= "table" or reset[icon.ability]) then
+				if anchor.lastCast then anchor.lastCast[icon.ability] = nil end
 				icon.Stop()
 			end
 		end
 	end
-	if db.hidden then self:UpdateIcons() end
+	self:UpdateIcons()
 end
 
 function ATT:RequestSync()
-    if self.useCrossAddonCommunication then 
-	  SendAddonMessage(ChatPrefix, "Version|"..ATTversion, "RAID")
-	end
+	if not self.useCrossAddonCommunication or not IsInGroup() then return end
+	local now = GetTime()
+	if self.nextSync and self.nextSync > now then return end
+	self.nextSync = now + 30
+	local channel = IsInGroup(LE_PARTY_CATEGORY_INSTANCE) and "INSTANCE_CHAT" or IsInRaid() and "RAID" or "PARTY"
+	SendAddonMessage(ChatPrefix, "Version|"..ATTversion, channel)
 end
 
 function ATT:COMBAT_LOG_EVENT_UNFILTERED(...)	
     if not self:IsShown() then return end	
-    local _, event, sourceGUID, sourceName, _, destGUID, destName, _, spellId, spellName, _, _, _, _, _ = select(1,...)
-    if event ~= "SPELL_CAST_SUCCESS" then return end
-    local unit = self:GetUnitByGUID(sourceGUID)
-    if unit then
-		self:StartCooldown(spellId, unit)
-    end	
+	local _, event, _, sourceGUID, _, _, _, _, _, _, _, spellId, spellName = ...
+	if event ~= "SPELL_CAST_SUCCESS" then return end
+	local unit = self:GetUnitByGUID(sourceGUID)
+	if unit then self:StartCooldown(spellId, unit, nil, "combat", spellName) end
 end
 
 
@@ -923,7 +856,7 @@ local function ATT_OnUpdate(self,elapsed)
 	if time > 0.05 then
 		
 		-- Inspection stuff:
-		ATT:QuerySpecInfo(elapsed)
+		ATT:QuerySpecInfo(time)
 		
 		--  Update icon activity
 		local expired
@@ -931,17 +864,8 @@ local function ATT_OnUpdate(self,elapsed)
 			if icon.active and icon.cooldown then
 				icon.timeleft = icon.starttime + icon.cooldown - GetTime()
 				if icon.timeleft <= 0 then
-					if not icon.showing then icon:Hide() end
-					icon.active = nil
+					icon.SetTimer(icon.starttime, icon.cooldown, icon.charges)
 					expired = true
-					if icon.maxcharges then
-						local charges = tonumber(icon.chargesText:GetText():match("^[0-9]+$"))
-						charges = math.min(icon.maxcharges, charges+1)
-						icon.chargesText:SetText(charges)
-						if charges < icon.maxcharges then
-							icon.Start(icon.cooldown, 5)
-						end
-					end
 				end
 			end 
 		end		
@@ -949,7 +873,7 @@ local function ATT_OnUpdate(self,elapsed)
 		-- Update Timers
 		if #timers > 0 then
 			for i=#timers,1,-1 do 
-				timers[i] = timers[i] - 0.05
+				timers[i] = timers[i] - time
 				if timers[i] <= 0 then
 					remove(timers,i)
 					remove(timerfuncs,i)(ATT,unpack(remove(timerargs,i)))
@@ -973,18 +897,14 @@ function ATT:StopAllIcons()
 end
 
 function ATT:CHAT_MSG_ADDON(prefix, message, dist, sender)
-	local chl = strlower(dist)
-		if (chl == "raid" and GetPartyMember(1)) or (chl == "party" and GetPartyMember(1) == 0) or (chl == "guild" and not IsInGuild()) then
-		  return
-		end
-	if prefix == ChatPrefix then
-		local vfound, vversion = match(message,"(.+)|(%A+)")
-		if vversion then vversion = tonumber(string.sub(vversion,1,4))
-			if vversion > ATTversion and ATTnewversion == nil then 
+	if prefix ~= ChatPrefix then return end
+	if dist ~= "RAID" and dist ~= "PARTY" and dist ~= "INSTANCE_CHAT" and dist ~= "GUILD" then return end
+	if dist == "GUILD" and not IsInGuild() then return end
+	local version = tonumber(match(message, "^Version|(%d+%.?%d*)$"))
+	if version and version > ATTversion and not ATTnewversion then
+		local vversion = version
 				print("There is a new version of |cff33ff99Arena Team Tracker Classic|r: |cffFF4500v"..vversion.."|r You are currently using: |cffFF4500v"..ATTversion.."|r")
 				ATTnewversion = message
-			end
-		end
 	end
 end
 
@@ -995,46 +915,77 @@ for _, spellId in ipairs(TALENT_ACTIVATION_SPELLS) do
 	if spellName then talentActivationSpells[spellName] = true end
 end
 
-function ATT:UNIT_SPELLCAST_SUCCEEDED(unit,ability)
-	if unit == "player" then return end
-	local pIndex = match(unit,"party[pet]*([1-4])")
+function ATT:UNIT_SPELLCAST_SUCCEEDED(unit, ability, rank, castID, spellID)
+	if not self:IsShown() or not validUnits[unit] then return end
+	if talentActivationSpells[ability] then
+		local index = unit == "player" and 5 or tonumber(match(unit, "^party([1-4])$"))
+		if index then anchors[index].spec, anchors[index].specTab, anchors[index].inspectAttempts = nil, nil, nil end
+		return
+	end
+	self:StartCooldown(spellID, unit, nil, "unit", ability)
+end
 
-	if pIndex then
-		pIndex = tonumber(pIndex)
-		if not anchors[pIndex] then return end -- Should not happen
-		local anchor = anchors[pIndex]
-		local actualUnit = "party"..pIndex -- don't query pet
-		if talentActivationSpells[ability] then
-			anchor.spec = nil
-			return
-		end
-		
-		if ability then
-			local _ability, _index = self:FindAbilityByName(anchor.spells, ability)
-			if _ability then
-				self:StartCooldown(_ability.id, actualUnit) 
-			end
-		end
+function ATT:PLAYER_TALENT_UPDATE()
+	anchors[5].spec = nil
+	self:UpdateAnchors()
+end
+
+function ATT:PLAYER_REGEN_ENABLED()
+	if self.pendingLayout then self:LoadPositions() end
+end
+
+function ATT:UNIT_AURA(unit)
+	if not db.showRacial or not self:IsShown() then return end
+	local index = unit == "player" and 5 or tonumber(match(unit or "", "^party([1-4])$"))
+	if index and anchors[index].GUID then
+		local _, sign = self.detectConstellation(unit)
+		if anchors[index].zodiac ~= sign then self:TrinketCheck(unit, index) end
 	end
 end
 
 
 local function ATT_OnLoad(self, event)
-	self.useCrossAddonCommunication = true
+	self:UnregisterEvent("VARIABLES_LOADED")
+	self.useCrossAddonCommunication = RegisterAddonMessagePrefix(ChatPrefix) or (IsAddonMessagePrefixRegistered and IsAddonMessagePrefixRegistered(ChatPrefix))
 	self:RegisterEvent("PLAYER_ENTERING_WORLD")
-	self:RegisterEvent("PARTY_MEMBERS_CHANGED")
+	self:RegisterEvent("GROUP_ROSTER_UPDATE")
+	self:RegisterEvent("PLAYER_TALENT_UPDATE")
+	self:RegisterEvent("PLAYER_REGEN_ENABLED")
+	self:RegisterEvent("UNIT_AURA")
 	self:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
     self:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
 	if self.useCrossAddonCommunication then self:RegisterEvent("CHAT_MSG_ADDON") end
 	self:SetScript("OnEvent",function(self,event, ...) if self[event] then self[event](self, ...) end end);	
 	
-	ATTDB = ATTDB
-	if (ATTDB and ( (ATTDB.ATTversion and ATTversion > ATTDB.ATTversion) or not ATTDB.ATTversion) ) or not ATTDB then
-		print('update DB')
-		ATTDB = { abilities = ATTdefaultAbilities, scale = 1, iconOffsetY = 2 , iconOffsetX = 5 , glow = true, ATTversion = ATTversion }
-	end
+	if type(ATTDB) ~= "table" then ATTDB = {} end
 	db = ATTDB
-    db.classSelected = "WARRIOR"
+	db.ATTversion = math.max(tonumber(db.ATTversion) or 0, ATTversion)
+	for key, value in pairs({scale = 1, iconOffsetY = 2, iconOffsetX = 5, offsetX = 0, offsetY = 0}) do
+		db[key] = tonumber(db[key]) or value
+	end
+	if db.glow == nil then db.glow = true end
+	if type(db.abilities) ~= "table" then db.abilities = {} end
+	for class, defaults in pairs(ATTdefaultAbilities) do
+		if type(db.abilities[class]) ~= "table" then
+			db.abilities[class] = CopyTable(defaults)
+		else
+			for specID in pairs(defaults) do
+				if not db.abilities[class][specID] then db.abilities[class][specID] = {} end
+			end
+		end
+	end
+	for class, charges in pairs(defaultCharges) do
+		if next(charges) then
+			for _, entries in pairs(db.abilities[class]) do
+				if type(entries) == "table" then
+					for _, entry in ipairs(entries) do
+						if type(entry) == "table" and entry.maxcharges == nil then entry.maxcharges = charges[entry.id] end
+					end
+				end
+			end
+		end
+	end
+	if not dbSpecs[db.classSelected] then db.classSelected = "WARRIOR" end
     
 	self:CreateAnchors()
 	self:LoadPositions()
@@ -1059,28 +1010,16 @@ function ATT:FindAbilityIcon(ability, id)
 end
 
 function ATT:FindAbilityID(ability)
-	for _,S in pairs(SPELLDB) do
-		for _,v in pairs(S) do
-			for _,sp in pairs(v) do
-				for _,spell in pairs(sp) do
-					local spellName, spellRank, spellIcon = GetSpellInfo(spell[1])
-					if(spellName and spellName == ability) then
-						return spell[1]
-					end
-				end
-			end
+	for _, specs in pairs(db.abilities) do
+		for _, entries in pairs(specs) do
+			local entry = self:FindAbilityByName(entries, ability)
+			if entry then return entry.id end
 		end
 	end
 end
 
 function ATT:FormatAbility(s)
---[[locale = GetLocale();
-    if (GetLocale() == "enGB") or (GetLocale() == "enUS") then
-	s = s:gsub("(%a)(%a*)('*)(%a*)", function (a,b,c,d) return a:upper()..b:lower()..c..d:lower() end)
-	return s 
-	else 
---]]return s
---	end
+	return strtrim(s or "")
 end
 
 -------------------------------------------------------------
@@ -1093,13 +1032,16 @@ local function CreateListButton(parent,index)
 	local button = CreateFrame("Button",parent:GetName()..index,parent)
 	button:SetWidth(190)
 	button:SetHeight(25)
-	local font = CreateFont("ATTListFont")
+	local font = ATTListFont or CreateFont("ATTListFont")
 	font:SetFont(GameFontNormal:GetFont(),12)
 	font:SetJustifyH("LEFT")
 	button:SetNormalFontObject(font)
 	button:SetHighlightTexture("Interface\\ContainerFrame\\UI-Icon-QuestBorder")
 	button:GetHighlightTexture():SetTexCoord(0.11,0.88,0.02,0.97)
-	button:SetScript("OnClick",function(self) parent.currentButton = self:GetText(); ATT:UpdateScrollBar() end)
+	button:SetScript("OnClick",function(self)
+		parent.currentButton = self.entry
+		ATT:UpdateScrollBar()
+	end)
 	return button
 end
 
@@ -1140,7 +1082,7 @@ end
 	offsetX:SetPoint("LEFT", scale, "RIGHT", 18, 0)	
 	offsetX:SetScript("OnEnterPressed", function(self)	
 		self:ClearFocus()	
-		local num = self:GetText():match("%-?%d+$")	
+		local num = tonumber(self:GetText():match("^%-?%d+$"))
 		if num then	
 			print("Offset X changed and saved: " .. tostring(num))	
 			db.offsetX = num	
@@ -1158,7 +1100,7 @@ end
 	offsetY:SetPoint("LEFT", offsetX, "RIGHT", 8, 0)
 	offsetY:SetScript("OnEnterPressed", function(self)	
 		self:ClearFocus()	
-		local num = self:GetText():match("%-?%d+$")	
+		local num = tonumber(self:GetText():match("^%-?%d+$"))
 		if num then	
 			print("Offset Y changed and saved: " .. tostring(num))	
 			db.offsetY = num	
@@ -1176,7 +1118,7 @@ end
 	iconOffsetX:SetPoint("LEFT", offsetY, "RIGHT", 8, 0)
 	iconOffsetX:SetScript("OnEnterPressed", function(self)	
 		self:ClearFocus()	
-		local num = self:GetText():match("%-?%d+$")	
+		local num = tonumber(self:GetText():match("^%-?%d+$"))
 		if num then	
 			print("Icon Offset X changed and saved: " .. tostring(num))	
 			db.iconOffsetX = num	
@@ -1192,11 +1134,9 @@ end
 	iconOffsetY:SetText(db.iconOffsetY or 2)	
 	iconOffsetY:SetCursorPosition(0)
 	iconOffsetY:SetPoint("LEFT", iconOffsetX, "RIGHT", 8, 0)	
-	if not db.iconOffsetY then local iconOffsetY = 2 end	
 	iconOffsetY:SetScript("OnEnterPressed", function(self)	
 		self:ClearFocus()	
-		local num = self:GetText():match("%-?%d+$")	
-		if db.iconOffsetY == nil then db.iconOffsetY = "2" end	
+		local num = tonumber(self:GetText():match("^%-?%d+$"))
 		if num then	
 			print("Icon Offset Y changed and saved: " .. tostring(num))	
 			db.iconOffsetY = num	
@@ -1334,7 +1274,7 @@ end
 	     'description', 'Show tooltips over icons',
 	     'default', false,	
 	     'getFunc', function() return db.showTooltip end,	
-	     'setFunc', function(value) db.showTooltip = value; end)
+		'setFunc', function(value) db.showTooltip = value; ATT:UpdateAnchors() end)
 	showTooltip:SetPoint("LEFT",showSelf,"RIGHT",70,0)
 		
     local title2, subText2 = panel:MakeTitleTextAndSubText("","Enable in:")
@@ -1348,7 +1288,6 @@ end
 	self:CreateAbilityEditor()
 end
 
-local function count(t) local i = 0 for k,v in pairs(t) do i = i + 1  end return i end
 
 function ATT:UpdateScrollBar()
 	local btns = self.btns
@@ -1359,7 +1298,13 @@ function ATT:UpdateScrollBar()
 	if not btns then return end
 	
 	for specID, abilities in pairs(classSelectedSpecs) do
-		for abilityIndex, abilityTable in pairs(abilities) do
+		for abilityIndex, abilityTable in ipairs(abilities) do
+			if not btns[line] then
+				local button = CreateListButton(scrollframe, tostring(line))
+				button:SetPoint("TOPLEFT", btns[line-1], "BOTTOMLEFT")
+				btns[line] = button
+			end
+			btns[line].entry = abilityTable
 			local ability, id, cooldown, maxcharges, talent, spellStatus = abilityTable.ability, abilityTable.id, abilityTable.cooldown, abilityTable.maxcharges, abilityTable.talent, abilityTable.spellStatus
 			local order = abilityTable.order or 1	
             local spectexture  =  "Interface\\Buttons\\UI-MicroButton-"..db.classSelected
@@ -1371,7 +1316,7 @@ function ATT:UpdateScrollBar()
 			    btns[line]:SetText("   |cff808080|T"..(abilitytexture or "")..":18|t " ..ability.."|r")
 			end
 			
-			if btns[line]:GetText() ~= scrollframe.currentButton then
+			if abilityTable ~= scrollframe.currentButton then
 				btns[line]:SetNormalTexture("")
 			else 
 				btns[line]:SetNormalTexture("Interface\\ContainerFrame\\UI-Icon-QuestBorder")
@@ -1380,12 +1325,10 @@ function ATT:UpdateScrollBar()
 				scrollframe.addeditbox:SetText(ability)
 				scrollframe.ideditbox:SetText(id or "")
 				scrollframe.cdeditbox:SetText(cooldown or "")
-				scrollframe.order:SetValue(tostring(order or 1))
+				scrollframe.order:SetValue(tonumber(order) or 1)
 				
-				scrollframe.dropdown2.initialize()
 				scrollframe.dropdown2:SetValue(tostring(specID or "ALL"))
 				
-				scrollframe.spellStatusbox.initialize()
 				scrollframe.spellStatusbox:SetValue(tostring(spellStatus or "ENABLED"))
 			end
 			
@@ -1393,7 +1336,8 @@ function ATT:UpdateScrollBar()
 			line = line + 1
 		end 
 	end 			
-	 for i=line,25 do btns[i]:Hide() end
+	for i = line, #btns do btns[i].entry = nil; btns[i]:Hide() end
+	scrollframe:SetHeight(math.max(1, (line - 1) * 25))
 end
 
 function ATT:getSpecs()
@@ -1418,9 +1362,9 @@ function ATT:CreateAbilityEditor()
 	scrollframe:SetBackdrop(backdrop)
 	scrollframe:SetBackdropColor(0,0,0,0.50)
 	local child = CreateFrame("ScrollFrame" ,"ATTScrollFrameChild" , scrollframe )
-	child:SetSize(1, 1)
+	child:SetSize(130, 1)
 	scrollframe:SetScrollChild(child)
-	local button1 = CreateListButton(child,"25")
+	local button1 = CreateListButton(child,"1")
 	button1:SetPoint("TOPLEFT",child,"TOPLEFT",2,0)
 	btns[#btns+1] = button1
 	for i=2,25 do
@@ -1448,16 +1392,22 @@ function ATT:CreateAbilityEditor()
 					"MAGE", "Mage",
 					"WARLOCK", "Warlock",
 					"HUNTER", "Hunter",
-					"DEATHKNIGHT", "DeathKnight",
+			"DEATHKNIGHT", "DeathKnight",
+			"MONK", LOCALIZED_CLASS_NAMES_MALE.MONK or "Monk",
 	      },
 	     'default', 'WARRIOR',
 	     'getFunc', function() return db.classSelected end ,
 	     'setFunc', function(value)
 	     	db.classSelected = value
+			child.currentButton = nil
+			if child.dropdown2 then
+				child.dropdown2.values = ATT:getSpecs()
+				child.dropdown2:SetValue("ALL")
+				child.addeditbox:SetText("")
+				child.ideditbox:SetText("")
+				child.cdeditbox:SetText("")
+			end
 			ATT:UpdateScrollBar()
-	     	child.dropdown2.initialize()
-	     	child.dropdown2:SetValue("ALL")
-	     	child.dropdown2.values = ATT:getSpecs()
 	     end)
 	dropdown:SetPoint("TOPLEFT",scrollframe,"TOPRIGHT",15,-8)
 	child.dropdown = dropdown  	
@@ -1519,29 +1469,32 @@ function ATT:CreateAbilityEditor()
 		 'name', 'Add/Update',	
 		 'description', "Add / Update ability",	
 		 'func', function() 	
-			local id = ideditbox:GetText():match("^[0-9]+$")	
-			local spec = dropdown2.value	
-			local ability = ATT:FormatAbility(addeditbox:GetText())	
-			local iconfound = ATT:FindAbilityIcon(ability, id)	
-			local cdtext = cdeditbox:GetText():match("^[0-9]+$")	
-			local spellStatus = spellStatusbox.value	
-			local order = string.format("%.0f",order.value)	
-			if iconfound and cdtext and id and (not spec or db.abilities[db.classSelected] and db.abilities[db.classSelected][spec]) then	
-				print("Added/Updated: |cffFF4500"..ability.."|r")	
-				local abilities = db.abilities[db.classSelected][spec or "ALL"]	
-				local _ability, _index = self:FindAbilityByName(abilities, ability)	
-				if _ability and _index then	
-					-- editing:	
-					abilities[_index] = {ability = ability, cooldown = tonumber(cdtext), id = tonumber(id), maxcharges = maxcharges and maxcharges ~= "" and tonumber(maxcharges) or nil, spellStatus = spellStatus and tostring(spellStatus), order = tonumber(string.format("%.0f",order)) }	
-				else	
-					-- adding new:	
-					table.insert(abilities, {ability = ability, cooldown = tonumber(cdtext), id = tonumber(id), maxcharges = maxcharges and maxcharges ~= "" and tonumber(maxcharges) or nil, spellStatus = spellStatus and tostring(spellStatus), order = tonumber(string.format("%.0f",order))  })	
-				end	
-			table.sort(abilities, function(a, b) 	
-			if (a.order or 1) == (b.order or 1) then	
-			return (a.id) < (b.id) end	
-			return (a.order or 1) < (b.order or 1) end)		
-				child.currentButton = ability	
+			local id = tonumber(ideditbox:GetText():match("^%d+$"))
+			local spec = dropdown2.value or "ALL"
+			local ability = ATT:FormatAbility(addeditbox:GetText())
+			local cooldown = tonumber(cdeditbox:GetText():match("^%d+$"))
+			local name = id and GetSpellInfo(id)
+			if ability == "" then ability = name end
+			local abilities = db.abilities[db.classSelected][spec]
+			if name and cooldown and cooldown > 0 and abilities then
+				local entry = self:FindAbilityByID(abilities, id) or self:FindAbilityByName(abilities, ability)
+				if not entry then
+					entry = {}
+					table.insert(abilities, entry)
+				end
+				if entry.id ~= id or entry.maxcharges == nil then
+					local charges = defaultCharges[db.classSelected]
+					entry.maxcharges = charges and charges[id]
+				end
+				entry.ability, entry.id, entry.cooldown = ability, id, cooldown
+				entry.order = math.floor((tonumber(order.value) or 1) + 0.5)
+				entry.spellStatus = spellStatusbox.value or "ENABLED"
+				table.sort(abilities, function(a, b)
+					local first, second = tonumber(a.order) or 1, tonumber(b.order) or 1
+					if first == second then return (tonumber(a.id) or 0) < (tonumber(b.id) or 0) end
+					return first < second
+				end)
+				child.currentButton = entry
 				ATT:UpdateScrollBar()	
 				ATT:UpdateAnchors()	
 			else	
@@ -1554,10 +1507,13 @@ function ATT:CreateAbilityEditor()
 	     'name', 'Remove',	
 	     'description', 'Remove ability',	
 	     'func', function()	
-	     		local spec = dropdown2.value
-	     		local _ability, _index = self:FindAbilityByName(db.abilities[db.classSelected][spec or "ALL"], addeditbox:GetText())
-	     		if _ability and _index then
-					table.remove(db.abilities[db.classSelected][spec], _index)
+			local spec = dropdown2.value or "ALL"
+			local abilities = db.abilities[db.classSelected][spec]
+			local id = tonumber(ideditbox:GetText())
+			local entry, index = self:FindAbilityByID(abilities, id)
+			if not entry then entry, index = self:FindAbilityByName(abilities, addeditbox:GetText()) end
+			if entry and index then
+				table.remove(abilities, index)
 					print("Removed ability |cffFF4500" .. addeditbox:GetText().."|r")
 					addeditbox:SetText("");
 					ideditbox:SetText("");
