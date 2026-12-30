@@ -1,10 +1,11 @@
 ## Interface: 50400
+## X-SIRUS-VERSION: 1
 ## Author: Sirus
 ## Author - by Izy inspired by the old Party Ability Bars (PAB)
 ## Contact/support at twitch.tv/imedia
 ## Title: Arena Team Tracker
 ## Version: v7.51
-## Notes: |@Version: 6@|Track all selected cooldowns of your party members
+## Notes: Track all selected cooldowns of your party members
 ## SavedVariables: ATTDB
 
 libs\libs.xml
