@@ -1,6 +1,26 @@
 local addon, ATTdefault = ...
 
  ATTdefault.defaultAbilities = {
+	["MONK"] = {
+		["ALL"] = {
+			{109132, 20, 2},
+			{115078, 15},
+			{116705, 10},
+			{119381, 60},
+		},
+		["Brewmaster"] = {
+			{115295, 30},
+			{115213, 180},
+		},
+		["Mistweaver"] = {
+			{115310, 360},
+			{116849, 150},
+			{116680, 60},
+		},
+		["Windwalker"] = {
+			{122470, 90},
+		},
+	},
 	["DRUID"] = {
 		["ALL"] = {	-- All specs
 			{29166, 180}, -- Innervate

@@ -133,6 +133,7 @@ do
 		else
 			panel = CreateFrame("Frame", parentName .. "_Panel_" .. name)
 		end
+		panel:Hide()
 		panels[panel] = true
 
 		panel.name = name
@@ -533,8 +534,8 @@ do
 		end
 		UIDropDownMenu_SetSelectedValue(dropDown, current)
 		dropDown.default = args.default
-		dropDown.value = args.current
-		dropDown.oldValue = args.current
+		dropDown.value = current
+		dropDown.oldValue = current
 		dropDown.changeFunc = args.setFunc
 		dropDown.SetValue = dropDown_SetValue
 		dropDown:EnableMouse(true)
@@ -581,7 +582,7 @@ do
 			name = self:GetName() .. "_Button" .. i
 		until not _G[name]
 	
-		local button = CreateFrame("Button", name, self, "UIPanelButtonTemplate2")
+		local button = CreateFrame("Button", name, self, "UIPanelButtonTemplate")
 		self.controls[button] = true
 		button:SetText(args.name)
 		button.tooltipText = args.description

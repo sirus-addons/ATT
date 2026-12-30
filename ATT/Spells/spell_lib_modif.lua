@@ -24,6 +24,11 @@ end
  }
  
  dbSpecs = {
+	["MONK"] = {
+		["Brewmaster"] = 1,
+		["Mistweaver"] = 2,
+		["Windwalker"] = 3,
+	},
 	["MAGE"] = {
 		["Arcane"] = 1,
 		["Fire"] = 2,
@@ -77,6 +82,7 @@ end
  }
  
 dbSpecAbilities = {
+	["MONK"] = {},
 	["ROGUE"] = {
 		[14185] = { -- Preparation
 			talentGroup = 3,

@@ -1,6 +1,6 @@
 <Ui xmlns="http://www.blizzard.com/wow/ui/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.blizzard.com/wow/ui/
 ..\FrameXML\UI.xsd">
-	<Button name="ATTButtonTemplate" inherits="ActionButtonTemplate" hidden="true" virtual="true">
+	<Frame name="ATTButtonTemplate" hidden="true" virtual="true">
 		<Animations>
 			<AnimationGroup parentKey="newitemglowAnim" setToFinalAlpha="true">
 				<Alpha childKey="NewItemTexture" smoothing="OUT" duration="1.2" order="1" fromAlpha="0.6" toAlpha="0" />
@@ -24,5 +24,5 @@
 				</Texture>
 			</Layer>
 		</Layers>
-	</Button>
+	</Frame>
 </Ui>
