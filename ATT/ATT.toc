@@ -1,15 +1,28 @@
 ## Interface: 50400
-## X-SIRUS-VERSION: 1
-## Author: Sirus
-## Author - by Izy inspired by the old Party Ability Bars (PAB)
-## Contact/support at twitch.tv/imedia
-## Title: Arena Team Tracker
-## Version: v7.51
-## Notes: Track all selected cooldowns of your party members
+## X-SIRUS-VERSION: 2
+## Author: Izy, Qblolz (Sirus Reborn adaptation)
+## Title: Ability Team Tracker
+## Version: 165-sirus-548
+## Notes: |@Version: 5@|Track cooldowns of your party members.
 ## SavedVariables: ATTDB
+## SavedVariablesPerCharacter: ATTCharDB
+## IconTexture: Interface\AddOns\ATT\libs\icon.png
+## OptionalDeps: Blizzard_CompactRaidFrames
+## X-5.4.8-Compat: WotLK/Sirus data on 5.4.8 client
+## X-Sirus-Update: https://github.com/sirus-addons/ATT/tree/reborn/ATT
 
-libs\libs.xml
-Spells\spell_lib_defaults.lua
-Spells\spell_lib_modif.lua
+Compat.lua
 
-ATT.lua
+Libs\embeds.xml
+
+locales\enUS.lua
+locales\ruRU.lua
+locales\zhCN.lua
+constants.lua
+Spells_Wrath\spell_lib_defaults.lua
+Spells_Wrath\spell_lib_modif.lua
+Spells_Wrath\spell_lib_import.lua
+CooldownsSync.lua
+
+ATT_Wrath.lua
+Minimap.lua
